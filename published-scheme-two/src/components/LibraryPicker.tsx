@@ -447,7 +447,7 @@ export function LegacyResourceDetail(props: LegacyResourceDetailProps) {
                       <footer>
                         <span>知识点：{question.knowledgePoint}</span>
                         <div>
-                          <QuestionMoreMenu showUnpublish={Boolean(props.schoolLibrary)} />
+                          <QuestionMoreMenu showUnpublish={Boolean(props.schoolLibrary && props.record.sourceType !== 'paper')} />
                           <LibraryQuestionAiRewrite question={question} onAdd={props.onToggleQuestion} /><button type="button">解析</button><button type="button">相似题</button>
                           {props.embedded ? <button type="button" className={`is-add${selected ? ' is-added' : ''}${pending ? ' is-pending' : ''}`} disabled={selected || pending} onClick={(event) => { animateQuestionToDraft(event.currentTarget); void props.onToggleQuestion(question) }}>{selected ? '已添加' : pending ? '添加中…' : '＋ 添加'}</button> : null}
                         </div>
