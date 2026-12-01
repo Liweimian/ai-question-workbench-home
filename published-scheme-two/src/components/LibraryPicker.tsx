@@ -115,9 +115,9 @@ const categoryGroups: Record<Exclude<ResourceType, 'workbook'>, Array<{ title?: 
 }
 
 const filterLabels: Record<ResourceType, string[]> = {
-  workbook: ['八年级', '类型', '教材版本', '练习册系列'],
-  paper: ['八年级上', '北京市朝阳区', '年份', '来源'],
-  sync: ['难度', '来源'],
+  workbook: ['八年级', '类型', '教材版本', '练习册系列', '年份', '资源库'],
+  paper: ['八年级上', '北京市朝阳区', '年份', '来源', '资源库'],
+  sync: ['场景', '难度', '来源'],
   special: ['难度', '来源'],
 }
 
@@ -914,9 +914,25 @@ export function LibraryPicker(props: LibraryPickerProps) {
                 <div><strong>图片搜题</strong><span>识别图片并查找相似题目</span></div>
                 <input ref={chapterImageInputRef} className="global-resource-search-image-input" type="file" accept="image/jpeg,image/png,image/webp" aria-label="选择题目图片" onChange={handleChapterImageFile} />
               </div>
-            ) : (
-              <div className="chapter-picker-heading"><div><h3>{chapterNode}</h3><p>按教材章节或知识点逐题选择</p></div><div className="library-search has-image-search"><Search size={15} /><MetisInput value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索题目关键词" /><button type="button" className="library-image-search" aria-label="图片搜题" title="图片搜题" onClick={() => chapterImageInputRef.current?.click()}><ImagePlus size={16} /></button><input ref={chapterImageInputRef} className="global-resource-search-image-input" type="file" accept="image/jpeg,image/png,image/webp" aria-label="选择题目图片" onChange={handleChapterImageFile} /></div></div>
-            )}
+            ) : <>
+              <div className="library-filter-chips chapter-picker-filters" aria-label="章节与知识点筛选">
+                {['题型', '难度', '试卷类型', '练习册系列'].map((label) => (
+                  <button type="button" key={label}>{label}<ChevronDown size={13} /></button>
+                ))}
+                <button type="button"><SlidersHorizontal size={14} />其他</button>
+              </div>
+              <div className="chapter-picker-heading">
+                <div className="chapter-sort" role="group" aria-label="题目排序">
+                  <button type="button" aria-pressed={sort === 'recommended'} onClick={() => setSort('recommended')}>推荐</button>
+                  <button type="button" aria-pressed={sort === 'latest'} onClick={() => setSort('latest')}>最新</button>
+                </div>
+                <div className="chapter-search-actions">
+                  <div className="library-search"><Search size={15} /><MetisInput value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="请输入关键词" /></div>
+                  <button type="button" onClick={() => chapterImageInputRef.current?.click()}><ImagePlus size={15} />图片搜题</button>
+                  <input ref={chapterImageInputRef} className="global-resource-search-image-input" type="file" accept="image/jpeg,image/png,image/webp" aria-label="选择题目图片" onChange={handleChapterImageFile} />
+                </div>
+              </div>
+            </>}
             {chapterImageSearch ? (
               <ImageQuestionSearchPanel
                 value={chapterImageSearch}
@@ -967,7 +983,7 @@ export function LibraryPicker(props: LibraryPickerProps) {
           <div className="library-filter-row" aria-label="题库筛选">
             <div className="library-filter-chips">
               {(isAll ? ['八年级上', '资源类型', '教材版本', '来源'] : filterLabels[props.resourceType]).map((label) => <button type="button" key={label}>{label}<ChevronDown size={13} /></button>)}
-              {props.resourceType !== 'sync' && props.resourceType !== 'special' ? (
+              {isAll ? (
                 <button type="button"><SlidersHorizontal size={14} />其他</button>
               ) : null}
             </div>
