@@ -409,6 +409,7 @@ export const workbenchRepository: WorkbenchRepository = {
     return requestedQuestions.map((question, index) => {
       return ({
       ...cloneQuestion(question, `${resourceType}-${sourceId ?? 'selection'}-${Date.now()}-${index}`),
+      sourceQuestionId: question.sourceQuestionId ?? question.id,
       sourceLabel: selectedSource?.title ?? labelMap[resourceType],
       sourceDetail: selectedSource?.meta ?? question.sourceDetail,
       origin: 'question-bank' as const,

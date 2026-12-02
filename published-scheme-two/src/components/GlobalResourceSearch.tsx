@@ -4,15 +4,18 @@ import { MetisButton, MetisInput, MetisMessage } from '@yuanfudao/metis-web-comp
 import {
   AlertCircle,
   BookOpen,
+  Check,
   ChevronRight,
   Clock3,
   FileText,
+  History,
   Layers3,
   ListTree,
   LoaderCircle,
-  Plus,
+  MessageCircle,
   Search,
   Sparkles,
+  SquarePen,
   Target,
   X,
 } from 'lucide-react'
@@ -21,6 +24,7 @@ import type { GlobalSearchGroupType } from '../data/globalResourceSearchData'
 import type { Question } from '../prototype/types'
 import {
   GlobalResourceSearchError,
+  GLOBAL_SEARCH_RESULT_LIMIT,
   globalResourceSearchRepository,
 } from '../services/globalResourceSearchRepository'
 import type {
@@ -38,18 +42,30 @@ import {
   validateQuestionImage,
 } from './ImageQuestionSearchPanel'
 import type { ImageQuestionSearchState } from './ImageQuestionSearchPanel'
+import {
+  readSearchConversations,
+  saveSearchConversations,
+  updateSearchConversations,
+} from '../utils/aiSearchConversations'
+import type { SearchConversation, SearchConversationMessage } from '../utils/aiSearchConversations'
 
 const RECENT_SEARCH_STORAGE_KEY = 'ai-question-global-resource-searches'
 const MAX_RECENT_SEARCHES = 10
 const RECENT_SEARCH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
-const DEFAULT_VISIBLE_RESOURCE_SIZE = 5
-const DEFAULT_VISIBLE_QUESTION_SIZE = 10
-const QUESTION_LOAD_SIZE = 10
-const MAX_VISIBLE_QUESTIONS = 50
+const SEARCH_PAGE_SIZE = 10
 const DEFAULT_VISIBLE_WORKBOOK_SECTIONS = 3
+type SearchWorkspaceStatus = GlobalSearchRequestStatus | 'clarifying'
+
+interface SearchOptions {
+  intentOverride?: Exclude<GlobalSearchIntent, 'compose'>
+  previousQuery?: ParsedGlobalResourceSearchQuery
+  previousResultIds?: readonly string[]
+  recordMessage?: boolean
+}
 
 interface RecentSearchEntry {
   query: string
+  label?: string
   searchedAt: number
 }
 
@@ -61,6 +77,22 @@ const resultIconMap = {
   paper: FileText,
 } satisfies Record<GlobalSearchGroupType, typeof Search>
 
+function searchReply(result: GlobalResourceSearchResult) {
+  const labels = result.parsed.conditions
+    .filter((condition) => condition.source === 'query' && condition.id !== 'resource:question')
+    .map((condition) => condition.label)
+    .slice(0, 6)
+  const scope = labels.length ? `「${labels.join('、')}」` : '当前条件'
+  const kind = result.parsed.intent === 'question' ? '题目' : '资源'
+  if (result.total === 0) {
+    if (result.parsed.more) return `已继续按${scope}查找，暂时没有更多匹配的${kind}。`
+    return `按${scope}暂时没有找到匹配的${kind}，可以补充其他线索或调整条件。`
+  }
+  const count = `${result.total} ${result.parsed.intent === 'question' ? '道题目' : '套资源'}`
+  if (result.parsed.more) return `继续按${scope}查找，新找到 ${count}。`
+  return `已按${scope}找到 ${count}。`
+}
+
 function readRecentSearches(): RecentSearchEntry[] {
   if (typeof window === 'undefined') return []
   try {
@@ -71,7 +103,11 @@ function readRecentSearches(): RecentSearchEntry[] {
           if (typeof item === 'string' && item.trim()) return [{ query: item.trim(), searchedAt: now }]
           if (item && typeof item === 'object' && typeof item.query === 'string' && typeof item.searchedAt === 'number') {
             return item.query.trim() && now - item.searchedAt <= RECENT_SEARCH_RETENTION_MS
-              ? [{ query: item.query.trim(), searchedAt: item.searchedAt }]
+              ? [{
+                  query: item.query.trim(),
+                  label: typeof item.label === 'string' ? item.label : undefined,
+                  searchedAt: item.searchedAt,
+                }]
               : []
           }
           return []
@@ -116,7 +152,6 @@ export function GlobalResourceSearchBar({
   onFocus,
   onSubmit,
   onClear,
-  onImageSearch,
 }: GlobalResourceSearchBarProps) {
   return (
     <div className="global-resource-search-bar" role="search" aria-label="AI智搜">
@@ -150,15 +185,6 @@ export function GlobalResourceSearchBar({
         />
       ) : null}
       <MetisButton
-        type="borderless"
-        className="global-resource-search-image"
-        icon={<Plus size={17} />}
-        aria-label="上传图片搜题"
-        title="图片搜题"
-        disabled={disabled || loading}
-        onClick={onImageSearch}
-      />
-      <MetisButton
         type="primary"
         className="global-resource-search-submit"
         icon={<Search size={16} />}
@@ -177,22 +203,32 @@ export interface GlobalResourceSearchWorkspaceProps {
   id: string
   style?: CSSProperties
   presentation?: 'popover' | 'task'
-  status: GlobalSearchRequestStatus
+  status: SearchWorkspaceStatus
   query: string
   submittedQuery: string
   parsed: ParsedGlobalResourceSearchQuery | null
   result: GlobalResourceSearchResult | null
   errorMessage?: string
-  recentSearches: string[]
+  recentSearches: RecentSearchEntry[]
   disabled?: boolean
   onQueryChange: (value: string) => void
   onSubmit: () => void
   onClear: () => void
+  onNewSearch: () => void
+  conversationTitle: string
+  messages: SearchConversationMessage[]
+  conversations: SearchConversation[]
+  activeConversationId: string
+  onSelectConversation: (conversation: SearchConversation) => void
+  onCancel: () => void
   onImageSearch: () => void
   onSuggestionSelect: (query: string) => void
   onRetry: () => void
   onResultSelect: (hit: GlobalResourceSearchHit) => void
   onAddQuestion?: (question: Question) => Promise<boolean>
+  onAddQuestions?: (questions: Question[]) => Promise<boolean>
+  addedQuestionIds?: ReadonlySet<string>
+  addingQuestions?: boolean
   onOpenCompose: (prompt: string) => void
   onSearchExisting: (query: string) => void
   onRemoveCondition?: (condition: ParsedGlobalSearchCondition) => void
@@ -207,14 +243,16 @@ export interface GlobalResourceSearchWorkspaceProps {
 function SearchConditions({
   parsed,
   onRemove,
+  label = '查找条件',
 }: {
   parsed: ParsedGlobalResourceSearchQuery | null
   onRemove?: (condition: ParsedGlobalSearchCondition) => void
+  label?: string
 }) {
   if (!parsed?.conditions.length) return null
   return (
     <div className="global-resource-search-conditions" aria-label="已解析的搜索条件">
-      <span>已理解为</span>
+      <span>{label}</span>
       <div>
         {parsed.conditions.map((item) => item.removable && onRemove ? (
           <button
@@ -272,12 +310,9 @@ function ResourceSearchResult({
       <button type="button" className="global-resource-search-result-main" onClick={() => onSelect(hit)}>
         <span className="global-resource-search-result-icon"><Icon size={18} /></span>
         <span className="global-resource-search-result-copy">
-          <strong><HighlightedText text={hit.title} terms={highlightTerms} /></strong>
-          <small><HighlightedText text={hit.meta} terms={highlightTerms} /></small>
-          {sections.length === 0 ? <em><HighlightedText text={hit.matchedLabel} terms={highlightTerms} /></em> : null}
+          <strong>{globalResourceSearchGroupLabels[hit.groupType]}　<HighlightedText text={hit.title} terms={highlightTerms} /></strong>
         </span>
         <span className="global-resource-search-result-source">
-          <small>{hit.sourceLabel}</small>
           <b>{hit.actionLabel}<ChevronRight size={14} /></b>
         </span>
       </button>
@@ -304,11 +339,15 @@ function QuestionSearchResult({
   index,
   onAdd,
   onSimilar,
+  isAdded = false,
+  disabled = false,
 }: {
   hit: GlobalResourceSearchHit
   index: number
   onAdd?: (question: Question) => Promise<boolean>
   onSimilar: (query: string) => void
+  isAdded?: boolean
+  disabled?: boolean
 }) {
   const [favorite, setFavorite] = useState(false)
   const [analysisOpen, setAnalysisOpen] = useState(false)
@@ -318,16 +357,26 @@ function QuestionSearchResult({
   if (!question) return null
 
   const addQuestion = async () => {
-    if (!onAdd || adding || added) return
+    if (!onAdd || adding || added || isAdded || disabled) return
     setAdding(true)
-    const success = await onAdd(question)
-    if (success) setAdded(true)
-    setAdding(false)
+    try {
+      const success = await onAdd(question)
+      if (success) setAdded(true)
+    } catch {
+      MetisMessage.error('添加失败，请重试')
+    } finally { setAdding(false) }
   }
 
   return (
     <article className="global-resource-search-question">
-      <div className="global-resource-search-question-meta">{question.type} / {question.difficulty} / {question.estimatedMinutes}分钟</div>
+      <div className="global-resource-search-question-meta">
+        {question.type} / {question.difficulty} / {question.estimatedMinutes}分钟
+      </div>
+      {question.sourceLabel || question.sourceDetail ? (
+        <div className="global-resource-search-question-source">
+          <small>来源：{Array.from(new Set([question.sourceLabel, question.sourceDetail].filter(Boolean))).join(' · ')}</small>
+        </div>
+      ) : null}
       <div className="global-resource-search-question-stem"><b>{index + 1}.</b><span>{question.stem}</span></div>
       {question.options?.length ? (
         <div className="global-resource-search-question-options">
@@ -344,11 +393,75 @@ function QuestionSearchResult({
           <button type="button" className={favorite ? 'is-active' : ''} onClick={() => setFavorite((value) => !value)}>{favorite ? '已收藏' : '收藏'}</button>
           <button type="button" className={analysisOpen ? 'is-active' : ''} onClick={() => setAnalysisOpen((value) => !value)}>解析</button>
           <button type="button" onClick={() => onSimilar(`${question.knowledgePoint}相似题`)}>相似题</button>
-          <button type="button" className="is-add" disabled={adding || added} onClick={() => { void addQuestion() }}>{added ? '已添加' : adding ? '添加中…' : '＋ 添加'}</button>
+          <button type="button" className="is-add" disabled={!onAdd || disabled || adding || added || isAdded} onClick={() => { void addQuestion() }}>{added || isAdded ? '已添加' : adding ? '添加中…' : '＋ 添加'}</button>
         </div>
       </footer>
     </article>
   )
+}
+
+function SearchResultList({ result, onResultSelect, onAddQuestion, onAddQuestions, addedQuestionIds, addingQuestions, onSimilar, onRemoveCondition }: {
+  result: GlobalResourceSearchResult
+  onResultSelect: (hit: GlobalResourceSearchHit) => void
+  onAddQuestion?: (question: Question) => Promise<boolean>
+  onAddQuestions?: (questions: Question[]) => Promise<boolean>
+  addedQuestionIds?: ReadonlySet<string>
+  addingQuestions?: boolean
+  onSimilar: (query: string) => void
+  onRemoveCondition?: (condition: ParsedGlobalSearchCondition) => void
+}) {
+  const id = useId()
+  const [visibleCount, setVisibleCount] = useState(SEARCH_PAGE_SIZE)
+  const [bulkAdding, setBulkAdding] = useState(false)
+  const [locallyAdded, setLocallyAdded] = useState<Set<string>>(new Set())
+  const isQuestions = result.parsed.intent === 'question'
+  const hits = result.groups.flatMap(group => group.items)
+    .filter(hit => isQuestions ? hit.groupType === 'question' : hit.groupType !== 'question')
+    .filter((hit, index, all) => all.findIndex(other => other.id === hit.id) === index)
+    .slice(0, GLOBAL_SEARCH_RESULT_LIMIT)
+  const visible = hits.slice(0, visibleCount)
+  const isAdded = (question: Question) => addedQuestionIds ? addedQuestionIds.has(question.id) : locallyAdded.has(question.id)
+  const pending = hits.flatMap(hit => hit.question && !isAdded(hit.question) ? [hit.question] : [])
+    .filter((question, index, all) => all.findIndex(other => other.id === question.id) === index)
+  const busy = Boolean(addingQuestions || bulkAdding)
+  const addOne = async (question: Question) => {
+    if (!onAddQuestion || busy || isAdded(question)) return false
+    const success = await onAddQuestion(question)
+    if (success) setLocallyAdded(current => new Set([...current, question.id]))
+    return success
+  }
+  const addAll = async () => {
+    if (!onAddQuestions || busy || !pending.length) return
+    setBulkAdding(true)
+    try {
+      if (await onAddQuestions(pending)) setLocallyAdded(current => new Set([...current, ...pending.map(question => question.id)]))
+    } catch { MetisMessage.error('添加失败，请重试') }
+    finally { setBulkAdding(false) }
+  }
+  return <div className="global-resource-search-results">
+    <SearchConditions parsed={result.parsed} onRemove={onRemoveCondition} />
+    <div className="global-resource-search-group-list">
+      {result.groups.map(group => {
+        const items = visible.filter(hit => hit.groupType === group.type)
+        if (!items.length) return null
+        const Icon = resultIconMap[group.type]
+        return <section className="global-resource-search-group" key={group.type} aria-labelledby={group.type === 'question' ? `${id}-${group.type}` : undefined}>
+          {group.type === 'question' ? <header><h3 id={`${id}-${group.type}`}><Icon size={16} />单题 <span>{hits.length}</span></h3>      {isQuestions ? <MetisButton type="primary" disabled={!onAddQuestions || busy || !pending.length} onClick={() => { void addAll() }}>
+        {bulkAdding ? '添加中…' : !pending.length ? '已添加全部' : `添加全部（${pending.length}）`}
+      </MetisButton> : null}</header> : null}
+          <div className="global-resource-search-result-list">
+            {items.map(hit => hit.groupType === 'question' ? <QuestionSearchResult key={hit.id} hit={hit} index={hits.indexOf(hit)} onAdd={addOne} onSimilar={onSimilar} isAdded={hit.question ? isAdded(hit.question) : false} disabled={busy} />
+              : <ResourceSearchResult key={hit.id} hit={hit} icon={Icon} highlightTerms={getHighlightTerms(result.parsed)} onSelect={onResultSelect} />)}
+          </div>
+        </section>
+      })}
+    </div>
+    <div className="ai-search-result-pagination">
+      <span>已展示 {visible.length} / {hits.length} {isQuestions ? '道' : '套'}</span>
+      {visible.length < hits.length ? <MetisButton onClick={() => setVisibleCount(current => current + SEARCH_PAGE_SIZE)}>加载更多</MetisButton> : null}
+      {result.limitReached ? <span>每次搜索最多返回 {GLOBAL_SEARCH_RESULT_LIMIT} {isQuestions ? '道题目' : '套资源'}，可细化条件重新搜索</span> : null}
+    </div>
+  </div>
 }
 
 function SuggestionWorkspace({
@@ -357,7 +470,7 @@ function SuggestionWorkspace({
   onSelect,
 }: {
   query: string
-  recentSearches: string[]
+  recentSearches: RecentSearchEntry[]
   onSelect: (query: string) => void
 }) {
   const compactQuery = query.trim()
@@ -377,8 +490,8 @@ function SuggestionWorkspace({
           <h3 id="global-search-recent-title"><Clock3 size={15} />最近搜索</h3>
           <div className="global-resource-search-suggestion-list">
             {recentSearches.map((item) => (
-              <button type="button" className="global-resource-search-suggestion" key={item} onClick={() => onSelect(item)}>
-                <Clock3 size={15} /><span>{item}</span><ChevronRight size={14} />
+              <button type="button" className="global-resource-search-suggestion" key={item.query} onClick={() => onSelect(item.query)}>
+                <Clock3 size={15} /><span>{item.label ?? item.query}</span><ChevronRight size={14} />
               </button>
             ))}
           </div>
@@ -389,21 +502,43 @@ function SuggestionWorkspace({
   )
 }
 
-function LoadingWorkspace({ parsed }: { parsed: ParsedGlobalResourceSearchQuery | null }) {
-  const loadingLabel = parsed?.resourceTypes.length
-    ? `正在查找${parsed.resourceTypes.map((type) => globalResourceSearchGroupLabels[type]).join('、')}…`
-    : '正在搜索题库…'
+function LoadingWorkspace({
+  parsed,
+  hasPreviousResults,
+  onCancel,
+}: {
+  parsed: ParsedGlobalResourceSearchQuery | null
+  hasPreviousResults: boolean
+  onCancel: () => void
+}) {
   return (
-    <div className="global-resource-search-loading" role="status" aria-live="polite">
-      <header><LoaderCircle className="is-spinning" size={17} /><strong>{loadingLabel}</strong></header>
-      <SearchConditions parsed={parsed} />
-      <div className="global-resource-search-skeleton-list" aria-hidden="true">
-        {Array.from({ length: 3 }, (_, index) => (
-          <div className="global-resource-search-skeleton" key={index}>
-            <span /><div><i /><i /><i /></div>
-          </div>
-        ))}
-      </div>
+    <div className="global-resource-search-loading">
+      <section className="global-resource-search-progress" aria-label="搜索进度">
+        <div className="global-resource-search-progress-top">
+          <ol className="global-resource-search-progress-track" role="status" aria-live="polite">
+            <li className={`global-resource-search-progress-step ${parsed ? 'is-complete' : 'is-active'}`} aria-current={parsed ? undefined : 'step'}>
+              {parsed ? <Check size={16} aria-hidden="true" /> : <LoaderCircle className="is-spinning" size={16} aria-hidden="true" />}
+              <span>{parsed ? '已理解搜索需求' : '正在理解你的搜索'}</span>
+            </li>
+            <li className={`global-resource-search-progress-step${parsed ? ' is-active' : ''}`} aria-current={parsed ? 'step' : undefined}>
+              {parsed ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" /> : <Search size={16} aria-hidden="true" />}
+              <span>{parsed?.intent === 'compose' ? '正在准备组题入口' : parsed ? '正在查题库' : '查询题库'}</span>
+            </li>
+          </ol>
+          <MetisButton type="borderless" onClick={onCancel}>取消搜索</MetisButton>
+        </div>
+        <SearchConditions parsed={parsed} label="已理解为" />
+        {hasPreviousResults ? <p className="global-resource-search-progress-note">正在更新结果，上一轮结果仍可查看</p> : null}
+      </section>
+      {hasPreviousResults ? null : (
+        <div className="global-resource-search-skeleton-list" aria-hidden="true">
+          {Array.from({ length: 3 }, (_, index) => (
+            <div className="global-resource-search-skeleton" key={index}>
+              <span /><div><i /><i /><i /></div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -423,11 +558,21 @@ export function GlobalResourceSearchWorkspace({
   onQueryChange,
   onSubmit,
   onClear,
+  onNewSearch,
+  conversationTitle,
+  messages,
+  conversations,
+  activeConversationId,
+  onSelectConversation,
+  onCancel,
   onImageSearch,
   onSuggestionSelect,
   onRetry,
   onResultSelect,
   onAddQuestion,
+  onAddQuestions,
+  addedQuestionIds,
+  addingQuestions,
   onOpenCompose,
   onSearchExisting,
   onRemoveCondition,
@@ -438,63 +583,85 @@ export function GlobalResourceSearchWorkspace({
   onReplaceImage,
   onRemoveImage,
 }: GlobalResourceSearchWorkspaceProps) {
-  const [visibleGroupCounts, setVisibleGroupCounts] = useState<Partial<Record<GlobalSearchGroupType, number>>>({})
+  const hasPreviousResults = Boolean(result?.total)
+  const historyMenuRef = useRef<HTMLDetailsElement>(null)
+  const threadRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    setVisibleGroupCounts({})
-  }, [result?.searchedAt])
+    const thread = threadRef.current
+    if (!thread) return
+    const turns = thread.querySelectorAll<HTMLElement>('[data-search-turn]')
+    const latest = turns[turns.length - 1]
+    if (latest) thread.scrollTop = Math.max(0, latest.offsetTop - thread.offsetTop - 20)
+  }, [activeConversationId, messages.length])
 
-  const showMoreGroup = (type: GlobalSearchGroupType, total: number) => {
-    setVisibleGroupCounts((current) => {
-      const defaultSize = type === 'question' ? DEFAULT_VISIBLE_QUESTION_SIZE : DEFAULT_VISIBLE_RESOURCE_SIZE
-      const currentSize = current[type] ?? defaultSize
-      const nextSize = type === 'question'
-        ? Math.min(MAX_VISIBLE_QUESTIONS, total, currentSize + QUESTION_LOAD_SIZE)
-        : total
-      return { ...current, [type]: nextSize }
-    })
-  }
 
   return (
     <section
-      className={`global-resource-search-workspace is-${status} is-${presentation}`}
+      className={`global-resource-search-workspace is-${status} is-${presentation}${presentation === 'task' ? ' has-conversation' : ''}`}
       id={id}
       style={style}
       role="region"
       aria-label="AI智搜"
     >
-      <button type="button" className="global-resource-search-workspace-close" aria-label={presentation === 'task' ? '关闭 AI智搜' : '关闭搜索面板'} title="关闭" onClick={onClose}>
-        <X size={16} />
-      </button>
+
 
       {presentation === 'task' ? (
-        <div className="global-resource-search-task-input">
-          <GlobalResourceSearchBar
-            value={query}
-            panelId={id}
-            expanded
-            loading={status === 'loading'}
-            disabled={disabled}
-            onChange={onQueryChange}
-            onFocus={() => undefined}
-            onSubmit={onSubmit}
-            onClear={onClear}
-            onImageSearch={onImageSearch}
-          />
-        </div>
-      ) : null}
-
-      {presentation === 'task' && status !== 'idle' && recentSearches.length > 0 ? (
-        <nav className="global-resource-search-history" aria-label="AI智搜历史">
-          <span><Clock3 size={14} />搜索历史</span>
-          <div>
-            {recentSearches.map((item) => (
-              <button type="button" key={item} className={item === submittedQuery ? 'is-current' : ''} onClick={() => onSuggestionSelect(item)}>{item}</button>
-            ))}
-          </div>
+        <nav className="ai-compose-conversation-toolbar" aria-label="智搜对话">
+          <button type="button" title="新建对话" aria-label="新建对话" onClick={() => {
+            if (historyMenuRef.current) historyMenuRef.current.open = false
+            onNewSearch()
+          }}><SquarePen size={18} /></button>
+          <details ref={historyMenuRef} onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.open = false
+          }} onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.currentTarget.open = false
+              event.currentTarget.querySelector('summary')?.focus()
+            }
+          }}>
+            <summary title="历史对话" aria-label="历史对话"><History size={19} /></summary>
+            <div className="ai-compose-history-dropdown">
+              {conversations.length === 0 ? <p>暂无历史对话</p> : conversations.map((conversation) => (
+                <button type="button" key={conversation.id} title={conversation.title}
+                  aria-current={conversation.id === activeConversationId ? 'true' : undefined}
+                  onClick={() => {
+                    onSelectConversation(conversation)
+                    if (historyMenuRef.current) historyMenuRef.current.open = false
+                  }}>{conversation.title}</button>
+              ))}
+            </div>
+          </details>
+          <strong title={conversationTitle}>{conversationTitle}</strong>
         </nav>
       ) : null}
 
+      <div className={presentation === 'task' ? 'ai-search-conversation-thread' : undefined} ref={threadRef}>
+      {presentation === 'task' ? (
+        <div className="ai-search-conversation-messages" role="log" aria-label="智搜对话记录">
+          {messages.map((message) => (
+            <div className="ai-search-turn" data-search-turn={message.id} key={message.id}>
+              <div className={`ai-search-message is-${message.role}`}>
+                <p>{message.role === 'assistant' && message.result ? searchReply(message.result) : message.text}</p>
+              </div>
+              {message.result && message.result.total > 0 ? (
+                <SearchResultList result={message.result} onResultSelect={onResultSelect}
+                  onAddQuestion={onAddQuestion} onAddQuestions={onAddQuestions}
+                  addedQuestionIds={addedQuestionIds} addingQuestions={addingQuestions}
+                  onSimilar={onSuggestionSelect}
+                  onRemoveCondition={message.result === result ? onRemoveCondition : undefined} />
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {presentation === 'task' && messages.length === 0 && !imageSearch ? (
+        <div className="ai-search-conversation-empty">
+          <Search size={24} aria-hidden="true" />
+          <h2>你想找什么题或资源？</h2>
+          <p>说说知识点、描述一道题，或者查找整套练习和试卷</p>
+        </div>
+      ) : null}
       {imageSearch && onRetryImageSearch && onReplaceImage && onRemoveImage ? (
         <ImageQuestionSearchPanel
           value={imageSearch}
@@ -504,11 +671,20 @@ export function GlobalResourceSearchWorkspace({
         />
       ) : null}
 
-      {status === 'idle' && !imageSearch ? (
-        <SuggestionWorkspace query={query} recentSearches={recentSearches} onSelect={onSuggestionSelect} />
+      {presentation === 'popover' && status === 'idle' && !imageSearch ? (
+        <SuggestionWorkspace query={''} recentSearches={recentSearches} onSelect={onSuggestionSelect} />
       ) : null}
 
-      {status === 'loading' ? <LoadingWorkspace parsed={parsed} /> : null}
+      {status === 'loading' ? (
+        <LoadingWorkspace parsed={parsed} hasPreviousResults={hasPreviousResults} onCancel={onCancel} />
+      ) : null}
+
+      {presentation === 'popover' && status === 'clarifying' && parsed?.clarification ? (
+        <div className="global-resource-search-clarification" role="status">
+          <MessageCircle size={18} aria-hidden="true" />
+          <strong>{parsed.clarification}</strong>
+        </div>
+      ) : null}
 
       {status === 'error' ? (
         <div className="global-resource-search-state is-error" role="alert">
@@ -533,81 +709,27 @@ export function GlobalResourceSearchWorkspace({
         </div>
       ) : null}
 
-      {status === 'success' && result && result.parsed.intent !== 'compose' && result.total === 0 ? (
-        <div className="global-resource-search-state is-empty">
-          <Search size={28} />
-          <strong>{result.parsed.intent === 'question' ? '没有找到相关题目' : '没有找到相关资源'}</strong>
-          <p>{result.parsed.intent === 'question'
-            ? '换一张更清晰的图片，或调整章节、题型和难度后再试。'
-            : '试试减少条件，或换一个章节名称。'}</p>
-          <SearchConditions parsed={result.parsed} onRemove={onRemoveCondition} />
-          {result.parsed.intent === 'question' ? (
-            <MetisButton type="bordered" onClick={onRetry}>重新搜索</MetisButton>
-          ) : (
-            <MetisButton type="bordered" onClick={() => onOpenCompose(submittedQuery)}>没有现成资源？前往 AI 组题</MetisButton>
-          )}
-        </div>
+      {presentation === 'popover' && result && result.total > 0 && status !== 'idle' ? (
+        <SearchResultList result={result} onResultSelect={onResultSelect} onAddQuestion={onAddQuestion}
+          onAddQuestions={onAddQuestions} addedQuestionIds={addedQuestionIds} addingQuestions={addingQuestions}
+          onSimilar={onSuggestionSelect} onRemoveCondition={onRemoveCondition} />
       ) : null}
-
-      {status === 'success' && result && result.total > 0 ? (
-        <div className="global-resource-search-results">
-          <header className="global-resource-search-results-heading">
-            <strong>已为您找到 {result.total} 条资源</strong>
-          </header>
-
-          <div className="global-resource-search-group-list">
-            {result.groups.map((group) => {
-              const defaultSize = group.type === 'question' ? DEFAULT_VISIBLE_QUESTION_SIZE : DEFAULT_VISIBLE_RESOURCE_SIZE
-              const visibleCount = visibleGroupCounts[group.type] ?? defaultSize
-              const visibleItems = group.items.slice(0, visibleCount)
-              const canShowMore = visibleCount < group.total && (group.type !== 'question' || visibleCount < MAX_VISIBLE_QUESTIONS)
-              const Icon = resultIconMap[group.type]
-              const highlightTerms = getHighlightTerms(result.parsed)
-              return (
-                <section className={`global-resource-search-group is-${group.type}`} key={group.type} aria-labelledby={`global-search-group-${group.type}`}>
-                  <header>
-                    <h3 id={`global-search-group-${group.type}`}><Icon size={17} />{group.label}<span>{group.total}</span></h3>
-                    {canShowMore && group.type !== 'question' ? (
-                      <MetisButton
-                        type="borderless"
-                        onClick={() => {
-                          if (onViewAllGroup) onViewAllGroup(group.type, result)
-                          else showMoreGroup(group.type, group.total)
-                        }}
-                      >
-                        查看全部 {group.total} 条
-                      </MetisButton>
-                    ) : null}
-                  </header>
-                  <div className="global-resource-search-result-list">
-                    {group.type === 'question' ? visibleItems.map((hit, index) => (
-                      <QuestionSearchResult
-                        key={hit.id}
-                        hit={hit}
-                        index={index}
-                        onAdd={onAddQuestion}
-                        onSimilar={onSuggestionSelect}
-                      />
-                    )) : visibleItems.map((hit) => (
-                      <ResourceSearchResult
-                        key={hit.id}
-                        hit={hit}
-                        icon={Icon}
-                        highlightTerms={highlightTerms}
-                        onSelect={onResultSelect}
-                      />
-                    ))}
-                    {group.type === 'question' && canShowMore ? (
-                      <div className="global-resource-search-load-more">
-                        <MetisButton type="bordered" onClick={() => showMoreGroup(group.type, group.total)}>加载更多</MetisButton>
-                        <span>已展示 {visibleItems.length} / {Math.min(group.total, MAX_VISIBLE_QUESTIONS)} 道</span>
-                      </div>
-                    ) : null}
-                  </div>
-                </section>
-              )
-            })}
-          </div>
+      </div>
+      {presentation === 'task' ? (
+        <div className="ai-search-conversation-composer">
+          <GlobalResourceSearchBar
+            value={query}
+            panelId={id}
+            expanded
+            loading={status === 'loading'}
+            disabled={disabled}
+            placeholder={status === 'clarifying' ? '补充信息后继续查找' : messages.length ? '继续补充要求，例如「只看图象题」' : undefined}
+            onChange={onQueryChange}
+            onFocus={() => undefined}
+            onSubmit={onSubmit}
+            onClear={onClear}
+            onImageSearch={onImageSearch}
+          />
         </div>
       ) : null}
     </section>
@@ -624,6 +746,9 @@ export interface GlobalResourceSearchProps {
   showTopBar?: boolean
   onSelectResult: (hit: GlobalResourceSearchHit) => void
   onAddQuestion?: (question: Question) => Promise<boolean>
+  onAddQuestions?: (questions: Question[]) => Promise<boolean>
+  addedQuestionIds?: ReadonlySet<string>
+  addingQuestions?: boolean
   onOpenCompose: (prompt: string) => void
   onActivateWorkspace?: () => void
   onRequestCloseWorkspace?: () => void
@@ -640,6 +765,9 @@ export function GlobalResourceSearch({
   showTopBar = true,
   onSelectResult,
   onAddQuestion,
+  onAddQuestions,
+  addedQuestionIds,
+  addingQuestions,
   onOpenCompose,
   onActivateWorkspace,
   onRequestCloseWorkspace,
@@ -648,19 +776,49 @@ export function GlobalResourceSearch({
   const panelId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const requestRef = useRef<AbortController | null>(null)
+  const retryRequestRef = useRef<{ query: string; options: SearchOptions } | null>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState(initialQuery)
   const [submittedQuery, setSubmittedQuery] = useState('')
   const [popoverOpen, setPopoverOpen] = useState(false)
-  const [status, setStatus] = useState<GlobalSearchRequestStatus>('idle')
+  const [status, setStatus] = useState<SearchWorkspaceStatus>('idle')
   const [parsed, setParsed] = useState<ParsedGlobalResourceSearchQuery | null>(null)
   const [result, setResult] = useState<GlobalResourceSearchResult | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
   const [recentSearchEntries, setRecentSearchEntries] = useState<RecentSearchEntry[]>(readRecentSearches)
+  const [conversationId, setConversationId] = useState<string>(() => crypto.randomUUID())
+  const [messages, setMessages] = useState<SearchConversationMessage[]>([])
+  const [conversations, setConversations] = useState<SearchConversation[]>(readSearchConversations)
   const [panelStyle, setPanelStyle] = useState<CSSProperties>()
   const workspaceVisible = workspaceActive || popoverOpen
+  const conversationTitle = messages.find((message) => message.role === 'user')?.text ?? '新对话'
 
   useEffect(() => () => requestRef.current?.abort(), [])
+
+  useEffect(() => {
+    if (messages.length === 0) return
+    const record: SearchConversation = {
+      id: conversationId,
+      title: conversationTitle,
+      updatedAt: Date.now(),
+      messages,
+      parsed: status === 'loading' ? result?.parsed ?? null : parsed,
+      result,
+      status: status === 'loading' ? result ? 'success' : 'idle' : status,
+      query: status === 'clarifying' ? '' : query,
+      submittedQuery,
+      errorMessage,
+    }
+    setConversations((current) => {
+      const next = updateSearchConversations(current, record)
+      saveSearchConversations(next)
+      return next
+    })
+  }, [conversationId, conversationTitle, messages, parsed, result, status, submittedQuery, errorMessage])
+
+  const appendMessage = (role: SearchConversationMessage['role'], text: string, searchResult?: GlobalResourceSearchResult) => {
+    setMessages((current) => [...current, { id: crypto.randomUUID(), role, text, result: searchResult }])
+  }
 
   useEffect(() => {
     if (!popoverOpen || workspaceActive) return
@@ -691,7 +849,7 @@ export function GlobalResourceSearch({
       const draftBounds = className?.includes('is-split-workspace')
         ? rootRef.current?.closest('.workspace-shell')?.querySelector<HTMLElement>(':scope > .editor-scroll')?.getBoundingClientRect()
         : undefined
-      const panelRight = draftBounds?.left ?? workspaceBounds.right
+      const panelRight = Math.min(draftBounds?.left ?? workspaceBounds.right, window.innerWidth)
       if (status === 'idle' && !workspaceActive) {
         const availableWidth = Math.max(280, panelRight - rootBounds.left - 16)
         setPanelStyle({
@@ -712,10 +870,10 @@ export function GlobalResourceSearch({
     return () => window.removeEventListener('resize', updatePanelBounds)
   }, [className, status, workspaceActive, workspaceVisible])
 
-  const rememberSearch = (value: string) => {
+  const rememberSearch = (value: string, label?: string) => {
     setRecentSearchEntries((current) => {
       const next = [
-        { query: value, searchedAt: Date.now() },
+        { query: value, label, searchedAt: Date.now() },
         ...current.filter((item) => item.query !== value),
       ].slice(0, MAX_RECENT_SEARCHES)
       persistRecentSearches(next)
@@ -723,16 +881,16 @@ export function GlobalResourceSearch({
     })
   }
 
-  const recentSearches = recentSearchEntries.map((item) => item.query)
-
-  const runSearch = async (nextQuery: string, intentOverride?: Exclude<GlobalSearchIntent, 'compose'>) => {
+  const runSearch = async (nextQuery: string, options: SearchOptions = {}) => {
     const compactQuery = nextQuery.trim()
     if (!compactQuery || disabled) return
 
     requestRef.current?.abort()
     const controller = new AbortController()
     requestRef.current = controller
-    setQuery(compactQuery)
+    retryRequestRef.current = { query: compactQuery, options }
+    if (options.recordMessage !== false) appendMessage('user', compactQuery)
+    setQuery('')
     setSubmittedQuery(compactQuery)
     if (onActivateWorkspace) {
       setPopoverOpen(false)
@@ -742,27 +900,46 @@ export function GlobalResourceSearch({
     }
     setStatus('loading')
     setErrorMessage('')
-    setResult(null)
-    setParsed(repository.parse(compactQuery, currentScope, intentOverride))
+    setParsed(null)
 
     try {
-      const nextResult = await repository.search({
+      const request = {
         query: compactQuery,
         currentScope,
         signal: controller.signal,
-        intentOverride,
-      })
+        intentOverride: options.intentOverride,
+        previousQuery: options.previousQuery,
+        previousResultIds: options.previousResultIds,
+      }
+      const resolved = repository.resolve
+        ? await repository.resolve(request)
+        : repository.parse(compactQuery, currentScope, options.intentOverride)
+      if (controller.signal.aborted) return
+      setParsed(resolved)
+      if (resolved.clarification) {
+        setStatus('clarifying')
+        appendMessage('assistant', resolved.clarification)
+        return
+      }
+
+      const nextResult = await repository.search({ ...request, resolvedQuery: resolved })
       if (controller.signal.aborted) return
       setParsed(nextResult.parsed)
       setResult(nextResult)
       setStatus('success')
-      rememberSearch(compactQuery)
+      const savedQuery = nextResult.parsed.effectiveQuery ?? compactQuery
+      setSubmittedQuery(savedQuery)
+      appendMessage('assistant', searchReply(nextResult), nextResult)
+      rememberSearch(savedQuery, compactQuery)
       onSearchComplete?.(nextResult)
     } catch (error) {
       if (error instanceof GlobalResourceSearchError && error.code === 'ABORTED') return
       if (controller.signal.aborted) return
       setStatus('error')
       setErrorMessage(error instanceof Error ? error.message : '搜索失败，请稍后重试')
+      appendMessage('assistant', '这次搜索未能完成，可以重试。')
+    } finally {
+      if (requestRef.current === controller) requestRef.current = null
     }
   }
 
@@ -772,6 +949,9 @@ export function GlobalResourceSearch({
 
   const resetSearch = () => {
     requestRef.current?.abort()
+    requestRef.current = null
+    retryRequestRef.current = null
+    clearImageSearch()
     setQuery('')
     setSubmittedQuery('')
     setParsed(null)
@@ -781,24 +961,86 @@ export function GlobalResourceSearch({
     if (!workspaceActive) setPopoverOpen(true)
   }
 
-  const updateQuery = (value: string) => {
+  const newConversation = () => {
+    archiveInterruptedSearch()
+    resetSearch()
+    setConversationId(crypto.randomUUID())
+    setMessages([])
+  }
+
+  const selectConversation = (conversation: SearchConversation) => {
+    archiveInterruptedSearch()
     requestRef.current?.abort()
-    setQuery(value)
-    setParsed(null)
-    setResult(null)
+    requestRef.current = null
+    retryRequestRef.current = null
+    clearImageSearch()
+    setConversationId(conversation.id)
+    setMessages(conversation.messages)
+    setQuery('')
+    setParsed(conversation.parsed)
+    setResult(conversation.result)
+    setStatus(conversation.status)
+    setSubmittedQuery(conversation.submittedQuery)
+    setErrorMessage(conversation.errorMessage)
+  }
+
+  const archiveInterruptedSearch = () => {
+    if (!requestRef.current || messages.length === 0) return
+    const record: SearchConversation = {
+      id: conversationId,
+      title: conversationTitle,
+      updatedAt: Date.now(),
+      messages: [...messages, { id: crypto.randomUUID(), role: 'assistant', text: '已取消本次搜索。' }],
+      parsed: result?.parsed ?? null,
+      result,
+      status: result ? 'success' : 'idle',
+      query: '',
+      submittedQuery: result?.query ?? '',
+      errorMessage: '',
+    }
+    setConversations((current) => {
+      const next = updateSearchConversations(current, record)
+      saveSearchConversations(next)
+      return next
+    })
+  }
+
+  const cancelSearch = () => {
+    requestRef.current?.abort()
+    requestRef.current = null
+    setStatus(result ? 'success' : 'idle')
+    setParsed(result?.parsed ?? null)
+    setSubmittedQuery(result?.parsed.effectiveQuery ?? result?.query ?? '')
     setErrorMessage('')
-    setStatus('idle')
+    appendMessage('assistant', '已取消本次搜索。')
+  }
+
+  const updateQuery = (value: string) => {
+    setQuery(value)
     if (!workspaceActive) setPopoverOpen(true)
+  }
+
+  const submitSearch = () => {
+    if (!query.trim()) return
+    const previousQuery = workspaceActive && parsed?.intent !== 'compose'
+      ? parsed ?? result?.parsed
+      : undefined
+    const previousResultIds = previousQuery
+      ? result?.groups.flatMap((group) => group.items.map((item) => item.id))
+      : undefined
+    void runSearch(query, { previousQuery, previousResultIds })
   }
 
   const removeCondition = (item: ParsedGlobalSearchCondition) => {
     if (!item.sourceText) return
-    const nextQuery = query.split(item.sourceText).join(' ').replace(/\s+/g, ' ').trim()
+    const currentSearch = result?.parsed.effectiveQuery ?? result?.parsed.normalizedQuery ?? submittedQuery
+    const nextQuery = currentSearch.split(item.sourceText).join(' ').replace(/\s+/g, ' ').trim()
     if (!nextQuery) {
-      resetSearch()
+      newConversation()
       return
     }
-    void runSearch(nextQuery)
+    const intent = result?.parsed.intent
+    void runSearch(nextQuery, { intentOverride: intent === 'compose' ? undefined : intent })
   }
 
   const selectQuestionImage = (file?: File) => {
@@ -814,6 +1056,12 @@ export function GlobalResourceSearch({
     } else {
       setPopoverOpen(true)
     }
+    requestRef.current?.abort()
+    requestRef.current = null
+    retryRequestRef.current = null
+    setQuery('')
+    setSubmittedQuery('')
+    setErrorMessage('')
     setStatus('idle')
     setResult(null)
     setParsed(null)
@@ -844,9 +1092,12 @@ export function GlobalResourceSearch({
           loading={status === 'loading'}
           disabled={disabled}
           onChange={updateQuery}
-          onFocus={() => { if (!workspaceActive) setPopoverOpen(true) }}
-          onSubmit={() => { void runSearch(query) }}
-          onClear={resetSearch}
+          onFocus={() => { if (!workspaceActive) { setStatus('idle'); setPopoverOpen(true) } }}
+          onSubmit={() => {
+            newConversation()
+            void runSearch(query)
+          }}
+          onClear={() => updateQuery('')}
           onImageSearch={() => imageInputRef.current?.click()}
         />
       ) : null}
@@ -861,32 +1112,52 @@ export function GlobalResourceSearch({
           parsed={parsed}
           result={result}
           errorMessage={errorMessage}
-          recentSearches={recentSearches}
+          recentSearches={recentSearchEntries}
           disabled={disabled}
           onQueryChange={updateQuery}
-          onSubmit={() => { void runSearch(query) }}
-          onClear={resetSearch}
+          onSubmit={submitSearch}
+          onClear={() => updateQuery('')}
+          onNewSearch={() => {
+            newConversation()
+            rootRef.current?.querySelector<HTMLInputElement>('.ai-search-conversation-composer input')?.focus()
+          }}
+          conversationTitle={conversationTitle}
+          messages={messages}
+          conversations={conversations}
+          activeConversationId={conversationId}
+          onSelectConversation={selectConversation}
+          onCancel={cancelSearch}
           onImageSearch={() => imageInputRef.current?.click()}
-          onSuggestionSelect={(value) => { void runSearch(value) }}
-          onRetry={() => { void runSearch(submittedQuery || query) }}
+          onSuggestionSelect={(value) => {
+            if (!workspaceActive) newConversation()
+            void runSearch(value)
+          }}
+          onRetry={() => {
+            const lastRequest = retryRequestRef.current
+            if (lastRequest) {
+              void runSearch(lastRequest.query, { ...lastRequest.options, recordMessage: false })
+            } else if (submittedQuery) {
+              void runSearch(submittedQuery, { recordMessage: false })
+            }
+          }}
           onResultSelect={(hit) => {
             setPopoverOpen(false)
             onSelectResult(hit)
           }}
           onAddQuestion={onAddQuestion}
+          onAddQuestions={onAddQuestions}
+          addedQuestionIds={addedQuestionIds}
+          addingQuestions={addingQuestions}
           onOpenCompose={(prompt) => {
             setPopoverOpen(false)
             onOpenCompose(prompt)
           }}
-          onSearchExisting={(value) => { void runSearch(value, 'resource') }}
+          onSearchExisting={(value) => { void runSearch(value, { intentOverride: 'resource' }) }}
           onRemoveCondition={removeCondition}
           imageSearch={imageSearch}
           onRetryImageSearch={retryImageSearch}
           onReplaceImage={() => imageInputRef.current?.click()}
-          onRemoveImage={() => {
-            clearImageSearch()
-            resetSearch()
-          }}
+          onRemoveImage={resetSearch}
           onClose={() => {
             if (workspaceActive) onRequestCloseWorkspace?.()
             else setPopoverOpen(false)

@@ -337,7 +337,13 @@ export function WorkbenchHomePage() {
     openAdd(hit.target.mode, { libraryView: hit.target.view })
   }
 
-  const addGlobalSearchQuestion = (question: Question) => workbench.addSource('workbook', undefined, undefined, [question])
+  const addGlobalSearchQuestions = (questions: Question[]) => {
+    const existing = new Set(workbench.document.questions.flatMap(question => [question.id, ...(question.sourceQuestionId ? [question.sourceQuestionId] : [])]))
+    const pending = questions.filter((question, index, all) => !existing.has(question.id) && all.findIndex(item => item.id === question.id) === index)
+    return pending.length ? workbench.addSource('workbook', undefined, undefined, pending) : Promise.resolve(true)
+  }
+
+  const addGlobalSearchQuestion = (question: Question) => addGlobalSearchQuestions([question])
 
   const activateLibraryDetail = (tab: LibraryDetailTab) => {
     lastLibraryDetailByViewRef.current[libraryDetailMemoryKey(tab.libraryMode, tab.record.sourceType)] = tab.key
@@ -381,6 +387,7 @@ export function WorkbenchHomePage() {
 
   const activateAiSearch = () => {
     setSidePanelOpen(true)
+    setDraftCollapsed(false)
     setActiveLibraryDetailKey(null)
     setAssistantActive(false)
     setMyResourcesActive(false)
@@ -604,7 +611,7 @@ export function WorkbenchHomePage() {
     }
     return undefined
   })()
-  const alternateHomeLayout = sidePanelOpen && (isAddHome || aiSearchActive || opensHomeworkResources) && !draftCollapsed
+  const alternateHomeLayout = sidePanelOpen && (isAddHome || opensHomeworkResources) && !draftCollapsed
   const studioEditorOpen = !sidePanelOpen
   const documentCenterVisible = sidePanelOpen && isAddHome
   const reviewMode = new URLSearchParams(window.location.search).get('mode') === 'review'
@@ -1047,6 +1054,9 @@ export function WorkbenchHomePage() {
                     onRequestCloseWorkspace={closeAiSearchTab}
                     onSelectResult={openGlobalSearchResult}
                     onAddQuestion={addGlobalSearchQuestion}
+                    onAddQuestions={addGlobalSearchQuestions}
+                    addedQuestionIds={new Set(workbench.document.questions.flatMap(question => [question.id, ...(question.sourceQuestionId ? [question.sourceQuestionId] : [])]))}
+                    addingQuestions={workbench.isContentBusy}
                     onOpenCompose={openAssistant}
                   />
                   <nav className="add-workspace-breadcrumb" aria-label="当前位置">

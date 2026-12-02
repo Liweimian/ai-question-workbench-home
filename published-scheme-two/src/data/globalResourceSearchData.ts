@@ -246,8 +246,24 @@ function questionToIndexItem(question: Question): GlobalResourceSearchIndexItem 
   }
 }
 
+// Search-only demo fixtures support multi-page results without changing workbench samples.
+const searchDemoQuestions: Question[] = Array.from({ length: 18 }, (_, index) => {
+  const coefficient = index + 2
+  const x = index % 4 + 1
+  const constant = index % 5 - 2
+  const answer = coefficient * x * x + constant
+  return {
+    id: `search-demo-function-${index + 1}`, type: '填空题',
+    stem: `已知函数 y = ${coefficient}x² ${constant < 0 ? '−' : '+'} ${Math.abs(constant)}，当 x = ${x} 时，y 的值为____。`,
+    answer: String(answer), analysis: `将 x = ${x} 代入函数关系式，得 y = ${coefficient} × ${x}² ${constant < 0 ? '−' : '+'} ${Math.abs(constant)} = ${answer}。`,
+    knowledgePoint: '函数求值', difficulty: '基础', estimatedMinutes: 2, score: 3,
+    sourceLabel: '函数专项练习（演示数据）', origin: 'question-bank',
+  }
+})
+
 export const globalResourceSearchIndex: GlobalResourceSearchIndexItem[] = [
   ...baseQuestions.map(questionToIndexItem),
+  ...searchDemoQuestions.map(questionToIndexItem),
   ...sourceRecords.map(resourceToIndexItem),
 ]
 

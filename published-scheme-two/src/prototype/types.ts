@@ -72,6 +72,7 @@ export interface AiAssistantRun {
 }
 
 export interface Question {
+  sourceQuestionId?: string
   id: EntityId
   type: QuestionType
   stem: string
