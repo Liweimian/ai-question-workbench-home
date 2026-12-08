@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
-import { MetisButton, MetisInput, MetisMessage } from '@yuanfudao/metis-web-component'
+import type { CSSProperties, ReactNode } from 'react'
+import { MetisButton, MetisInput, MetisMessage, MetisRadio, MetisDropdown } from '@yuanfudao/metis-web-component'
 import {
   AlertCircle,
   BookOpen,
   Check,
   ChevronRight,
+  ChevronDown,
   Clock3,
   FileText,
   History,
@@ -14,6 +15,7 @@ import {
   LoaderCircle,
   MessageCircle,
   Search,
+  Plus,
   Sparkles,
   SquarePen,
   Target,
@@ -39,7 +41,7 @@ import type {
 import {
   ImageQuestionSearchPanel,
   useImageQuestionSearch,
-  validateQuestionImage,
+  validateQuestionAttachment,
 } from './ImageQuestionSearchPanel'
 import type { ImageQuestionSearchState } from './ImageQuestionSearchPanel'
 import {
@@ -52,7 +54,6 @@ import type { SearchConversation, SearchConversationMessage } from '../utils/aiS
 const RECENT_SEARCH_STORAGE_KEY = 'ai-question-global-resource-searches'
 const MAX_RECENT_SEARCHES = 10
 const RECENT_SEARCH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
-const SEARCH_PAGE_SIZE = 10
 const DEFAULT_VISIBLE_WORKBOOK_SECTIONS = 3
 type SearchWorkspaceStatus = GlobalSearchRequestStatus | 'clarifying'
 
@@ -78,6 +79,7 @@ const resultIconMap = {
 } satisfies Record<GlobalSearchGroupType, typeof Search>
 
 function searchReply(result: GlobalResourceSearchResult) {
+  if (result.demoFallback) return `为你展示 ${result.total} ${result.parsed.intent === 'resource' ? '套资源' : '道题目'}（演示数据，用于体验搜索和添加流程）。`
   const labels = result.parsed.conditions
     .filter((condition) => condition.source === 'query' && condition.id !== 'resource:question')
     .map((condition) => condition.label)
@@ -152,6 +154,7 @@ export function GlobalResourceSearchBar({
   onFocus,
   onSubmit,
   onClear,
+  onImageSearch,
 }: GlobalResourceSearchBarProps) {
   return (
     <div className="global-resource-search-bar" role="search" aria-label="AI智搜">
@@ -184,6 +187,8 @@ export function GlobalResourceSearchBar({
           onClick={onClear}
         />
       ) : null}
+      <MetisButton type="borderless" className="global-resource-search-image" icon={<Plus size={17} />}
+        aria-label="上传图片、PDF或Word" title="上传图片、PDF或Word" disabled={disabled || loading} onClick={onImageSearch} />
       <MetisButton
         type="primary"
         className="global-resource-search-submit"
@@ -200,6 +205,7 @@ export function GlobalResourceSearchBar({
 }
 
 export interface GlobalResourceSearchWorkspaceProps {
+  clarificationCard?: ReactNode
   id: string
   style?: CSSProperties
   presentation?: 'popover' | 'task'
@@ -242,7 +248,6 @@ export interface GlobalResourceSearchWorkspaceProps {
 
 function SearchConditions({
   parsed,
-  onRemove,
   label = '查找条件',
 }: {
   parsed: ParsedGlobalResourceSearchQuery | null
@@ -254,17 +259,7 @@ function SearchConditions({
     <div className="global-resource-search-conditions" aria-label="已解析的搜索条件">
       <span>{label}</span>
       <div>
-        {parsed.conditions.map((item) => item.removable && onRemove ? (
-          <button
-            type="button"
-            className="global-resource-search-condition is-removable"
-            key={item.id}
-            title={`移除条件：${item.label}`}
-            onClick={() => onRemove(item)}
-          >
-            {item.label}<X size={12} />
-          </button>
-        ) : (
+        {parsed.conditions.map((item) => (
           <span className="global-resource-search-condition" key={item.id}>{item.label}</span>
         ))}
       </div>
@@ -339,6 +334,7 @@ function QuestionSearchResult({
   index,
   onAdd,
   onSimilar,
+  onSourceSelect,
   isAdded = false,
   disabled = false,
 }: {
@@ -346,6 +342,7 @@ function QuestionSearchResult({
   index: number
   onAdd?: (question: Question) => Promise<boolean>
   onSimilar: (query: string) => void
+  onSourceSelect: (hit: GlobalResourceSearchHit) => void
   isAdded?: boolean
   disabled?: boolean
 }) {
@@ -372,10 +369,17 @@ function QuestionSearchResult({
       <div className="global-resource-search-question-meta">
         {question.type} / {question.difficulty} / {question.estimatedMinutes}分钟
       </div>
-      {question.sourceLabel || question.sourceDetail ? (
+      {hit.sources?.length ? (
         <div className="global-resource-search-question-source">
-          <small>来源：{Array.from(new Set([question.sourceLabel, question.sourceDetail].filter(Boolean))).join(' · ')}</small>
+          <MetisDropdown trigger={['click']} menu={{ items: hit.sources.map(source => ({ key: source.id, label: source.label })), onClick: ({ key }) => {
+            const source = hit.sources?.find(item => item.id === key)
+            if (source) onSourceSelect({ ...hit, groupType: source.target.view as GlobalSearchGroupType, target: source.target, title: source.label })
+          } }}>
+            <button type="button" className="ai-search-source-trigger" aria-label="查看题目来源"><span>来源：{question.sourceLabel || hit.sources[0].label}</span><span>（{hit.sources.length}个来源）</span><ChevronDown size={13} /></button>
+          </MetisDropdown>
         </div>
+      ) : question.sourceLabel || question.sourceDetail ? (
+        <div className="global-resource-search-question-source"><small>来源：{Array.from(new Set([question.sourceLabel, question.sourceDetail].filter(Boolean))).join(' · ')}</small></div>
       ) : null}
       <div className="global-resource-search-question-stem"><b>{index + 1}.</b><span>{question.stem}</span></div>
       {question.options?.length ? (
@@ -411,7 +415,6 @@ function SearchResultList({ result, onResultSelect, onAddQuestion, onAddQuestion
   onRemoveCondition?: (condition: ParsedGlobalSearchCondition) => void
 }) {
   const id = useId()
-  const [visibleCount, setVisibleCount] = useState(SEARCH_PAGE_SIZE)
   const [bulkAdding, setBulkAdding] = useState(false)
   const [locallyAdded, setLocallyAdded] = useState<Set<string>>(new Set())
   const isQuestions = result.parsed.intent === 'question'
@@ -419,7 +422,7 @@ function SearchResultList({ result, onResultSelect, onAddQuestion, onAddQuestion
     .filter(hit => isQuestions ? hit.groupType === 'question' : hit.groupType !== 'question')
     .filter((hit, index, all) => all.findIndex(other => other.id === hit.id) === index)
     .slice(0, GLOBAL_SEARCH_RESULT_LIMIT)
-  const visible = hits.slice(0, visibleCount)
+  const visible = hits
   const isAdded = (question: Question) => addedQuestionIds ? addedQuestionIds.has(question.id) : locallyAdded.has(question.id)
   const pending = hits.flatMap(hit => hit.question && !isAdded(hit.question) ? [hit.question] : [])
     .filter((question, index, all) => all.findIndex(other => other.id === question.id) === index)
@@ -450,18 +453,44 @@ function SearchResultList({ result, onResultSelect, onAddQuestion, onAddQuestion
         {bulkAdding ? '添加中…' : !pending.length ? '已添加全部' : `添加全部（${pending.length}）`}
       </MetisButton> : null}</header> : null}
           <div className="global-resource-search-result-list">
-            {items.map(hit => hit.groupType === 'question' ? <QuestionSearchResult key={hit.id} hit={hit} index={hits.indexOf(hit)} onAdd={addOne} onSimilar={onSimilar} isAdded={hit.question ? isAdded(hit.question) : false} disabled={busy} />
+            {items.map(hit => hit.groupType === 'question' ? <QuestionSearchResult key={hit.id} hit={hit} index={hits.indexOf(hit)} onAdd={addOne} onSourceSelect={onResultSelect} onSimilar={onSimilar} isAdded={hit.question ? isAdded(hit.question) : false} disabled={busy} />
               : <ResourceSearchResult key={hit.id} hit={hit} icon={Icon} highlightTerms={getHighlightTerms(result.parsed)} onSelect={onResultSelect} />)}
           </div>
         </section>
       })}
     </div>
-    <div className="ai-search-result-pagination">
-      <span>已展示 {visible.length} / {hits.length} {isQuestions ? '道' : '套'}</span>
-      {visible.length < hits.length ? <MetisButton onClick={() => setVisibleCount(current => current + SEARCH_PAGE_SIZE)}>加载更多</MetisButton> : null}
-      {result.limitReached ? <span>每次搜索最多返回 {GLOBAL_SEARCH_RESULT_LIMIT} {isQuestions ? '道题目' : '套资源'}，可细化条件重新搜索</span> : null}
-    </div>
+
   </div>
+}
+
+function SearchClarificationCard({ parsed, onConfirm }: {
+  parsed: ParsedGlobalResourceSearchQuery
+  onConfirm: (scope: string) => void
+}) {
+  const [subject, setSubject] = useState(parsed.subject ?? '')
+  const [grade, setGrade] = useState(parsed.grade ?? '')
+  const [volume, setVolume] = useState(parsed.volume ?? '')
+  const subjects = ['语文', '数学', '英语', '物理', '化学', '生物', '政治', '历史', '地理', '道德与法治']
+  const grades = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '七年级', '八年级', '九年级', '高一', '高二', '高三']
+  const fields = [
+    { label: '学科', known: parsed.subject, value: subject, options: subjects, change: setSubject },
+    { label: '年级', known: parsed.grade, value: grade, options: grades, change: setGrade },
+    { label: '册次', known: parsed.volume, value: volume, options: ['上册', '下册'], change: setVolume },
+  ]
+  let number = 0
+  return <section className="ai-search-clarification-card" aria-label="搜索信息确认">
+    <span className="ai-search-confirm-badge"><AlertCircle size={18} />信息确认</span>
+    <strong>请确认搜索信息</strong>
+    {fields.filter(field => field.known).map(field => <p key={field.label}>{field.label}：{field.known}</p>)}
+    {fields.filter(field => !field.known).map(field => <div className="ai-search-confirm-field" key={field.label}>
+      <h4>{++number}.{field.label}</h4>
+      <MetisRadio.Group aria-label={`确认${field.label}`} value={field.value} onChange={event => field.change(event.target.value)}>
+        {field.options.map(value => <MetisRadio key={value} value={value}>{value}</MetisRadio>)}
+      </MetisRadio.Group>
+    </div>)}
+    <footer><span>请确认以上信息后继续搜索。</span><MetisButton type="primary" disabled={!subject || !grade || !volume} onClick={() => onConfirm(`${grade}${subject}${volume}`)}>确认</MetisButton></footer>
+  </section>
+
 }
 
 function SuggestionWorkspace({
@@ -544,6 +573,7 @@ function LoadingWorkspace({
 }
 
 export function GlobalResourceSearchWorkspace({
+  clarificationCard,
   id,
   style,
   presentation = 'popover',
@@ -655,6 +685,7 @@ export function GlobalResourceSearchWorkspace({
           ))}
         </div>
       ) : null}
+      {clarificationCard}
       {presentation === 'task' && messages.length === 0 && !imageSearch ? (
         <div className="ai-search-conversation-empty">
           <Search size={24} aria-hidden="true" />
@@ -665,6 +696,7 @@ export function GlobalResourceSearchWorkspace({
       {imageSearch && onRetryImageSearch && onReplaceImage && onRemoveImage ? (
         <ImageQuestionSearchPanel
           value={imageSearch}
+          demo
           onRetry={onRetryImageSearch}
           onReplace={onReplaceImage}
           onRemove={onRemoveImage}
@@ -777,6 +809,7 @@ export function GlobalResourceSearch({
   const rootRef = useRef<HTMLDivElement>(null)
   const requestRef = useRef<AbortController | null>(null)
   const retryRequestRef = useRef<{ query: string; options: SearchOptions } | null>(null)
+  const [pendingClarification, setPendingClarification] = useState<{ query: string; parsed: ParsedGlobalResourceSearchQuery } | null>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState(initialQuery)
   const [submittedQuery, setSubmittedQuery] = useState('')
@@ -885,6 +918,7 @@ export function GlobalResourceSearch({
     const compactQuery = nextQuery.trim()
     if (!compactQuery || disabled) return
 
+    setPendingClarification(null)
     requestRef.current?.abort()
     const controller = new AbortController()
     requestRef.current = controller
@@ -916,13 +950,29 @@ export function GlobalResourceSearch({
         : repository.parse(compactQuery, currentScope, options.intentOverride)
       if (controller.signal.aborted) return
       setParsed(resolved)
+      const vague = !resolved.topic && !resolved.questionType && !resolved.position && !resolved.years?.length && !resolved.region
+      if (vague && (!resolved.subject || !resolved.grade || !resolved.volume)) {
+        setPendingClarification({ query: compactQuery, parsed: resolved })
+        setStatus('clarifying')
+        appendMessage('assistant', '请先确认搜索的年级、学科和册次。')
+        return
+      }
       if (resolved.clarification) {
         setStatus('clarifying')
         appendMessage('assistant', resolved.clarification)
         return
       }
 
-      const nextResult = await repository.search({ ...request, resolvedQuery: resolved })
+      let nextResult = await repository.search({ ...request, resolvedQuery: resolved })
+      if (!nextResult.total && !controller.signal.aborted) {
+        const demoIntent = resolved.intent === 'resource' ? 'resource' : 'question'
+        const demoParsed = repository.parse('函数', '初中数学', demoIntent)
+        if (demoIntent === 'resource' && resolved.resourceTypes.some(type => type !== 'question')) {
+          demoParsed.resourceTypes = resolved.resourceTypes.filter(type => type !== 'question')
+        }
+        const demo = await repository.search({ query: '函数', resolvedQuery: demoParsed, signal: controller.signal })
+        nextResult = { ...demo, query: compactQuery, parsed: { ...resolved, intent: demoIntent, clarification: undefined }, demoFallback: true }
+      }
       if (controller.signal.aborted) return
       setParsed(nextResult.parsed)
       setResult(nextResult)
@@ -948,6 +998,7 @@ export function GlobalResourceSearch({
   })
 
   const resetSearch = () => {
+    setPendingClarification(null)
     requestRef.current?.abort()
     requestRef.current = null
     retryRequestRef.current = null
@@ -969,6 +1020,7 @@ export function GlobalResourceSearch({
   }
 
   const selectConversation = (conversation: SearchConversation) => {
+    setPendingClarification(null)
     archiveInterruptedSearch()
     requestRef.current?.abort()
     requestRef.current = null
@@ -1045,7 +1097,7 @@ export function GlobalResourceSearch({
 
   const selectQuestionImage = (file?: File) => {
     if (!file) return
-    const validationMessage = validateQuestionImage(file)
+    const validationMessage = validateQuestionAttachment(file)
     if (validationMessage) {
       MetisMessage.error(validationMessage)
       return
@@ -1077,8 +1129,8 @@ export function GlobalResourceSearch({
         ref={imageInputRef}
         className="global-resource-search-image-input"
         type="file"
-        accept="image/jpeg,image/png,image/webp"
-        aria-label="选择题目图片"
+        accept="image/jpeg,image/png,image/webp,.pdf,.doc,.docx"
+        aria-label="选择图片、PDF或Word文件"
         onChange={(event) => {
           selectQuestionImage(event.target.files?.[0])
           event.currentTarget.value = ''
@@ -1112,6 +1164,9 @@ export function GlobalResourceSearch({
           parsed={parsed}
           result={result}
           errorMessage={errorMessage}
+          clarificationCard={pendingClarification ? <SearchClarificationCard key={pendingClarification.query} parsed={pendingClarification.parsed} onConfirm={(scope) => {
+            void runSearch(`${pendingClarification.query} ${scope}`, { previousQuery: pendingClarification.parsed })
+          }} /> : undefined}
           recentSearches={recentSearchEntries}
           disabled={disabled}
           onQueryChange={updateQuery}

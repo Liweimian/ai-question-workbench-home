@@ -63,6 +63,7 @@ export interface GlobalResourceSearchHit {
   sourceLabel: string
   questionCount?: number
   question?: Question
+  sources?: GlobalResourceSearchIndexItem['sources']
   matchedLabel: string
   matchedSections?: string[]
   actionLabel: string
@@ -82,6 +83,7 @@ export interface GlobalResourceSearchResult {
   parsed: ParsedGlobalResourceSearchQuery
   groups: GlobalResourceSearchGroup[]
   total: number
+  demoFallback?: boolean
   limitReached?: boolean
   matchedTypeCount: number
   searchedAt: number
@@ -687,6 +689,7 @@ function toSearchHit(item: GlobalResourceSearchIndexItem, parsed: ParsedGlobalRe
     sourceLabel: item.sourceLabel,
     questionCount: item.questionCount,
     question: item.question,
+    sources: item.sources,
     matchedLabel: matchedLabel(item, parsed, anchor),
     matchedSections: matchingSections(item, parsed),
     actionLabel: actionLabel(item.groupType),

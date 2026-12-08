@@ -11656,7 +11656,8 @@
 
 .ai-compose-section-title { margin: 14px 0 0; font-size: 14px; font-weight: 650; }
 .ai-compose-question-body small,
-.global-resource-search-question-source small {
+.global-resource-search-question-source small,
+.ai-search-source-trigger {
   display: inline-block;
   max-width: 100%;
   padding: 3px 10px;
@@ -15652,3 +15653,53 @@ button.global-resource-search-condition:hover { color: var(--fx-primary); border
   background: var(--common_bg2_color);
   box-shadow: none;
 }
+
+.ai-search-clarification-card {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  margin-bottom: 24px;
+  border: 1px solid var(--fx-line-subtle);
+  border-radius: var(--fx-radius-card);
+  background: var(--fx-surface-muted);
+}
+.ai-search-clarification-card > strong { font-size: 18px; }
+.ai-search-clarification-card p { margin: 0; color: var(--fx-text-secondary); }
+.ai-search-clarification-card label { display: grid; gap: 8px; }
+.ai-search-clarification-card footer { display: flex; justify-content: flex-end; }
+
+.ai-search-clarification-card .ai-search-confirm-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 28px;
+  background: var(--common_bg2_color);
+  font-weight: 600;
+}
+.ai-search-clarification-card > strong { font-size: 22px; }
+.ai-search-confirm-field h4 { margin: 8px 0 14px; font-size: 16px; font-weight: 500; }
+.ai-search-confirm-field > div { display: flex; flex-wrap: wrap; gap: 10px; }
+.ai-search-confirm-field label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  margin: 0;
+  padding: 10px 16px;
+  border: 1px solid transparent;
+  border-radius: 28px;
+  background: var(--common_bg2_color);
+}
+.ai-search-confirm-field label:has(input:checked) { border-color: var(--fx-line-strong); }
+.ai-search-clarification-card footer { justify-content: space-between; align-items: center; gap: 16px; margin-top: 8px; }
+.ai-search-clarification-card footer > span { color: var(--fx-text-tertiary); }
+.ai-search-clarification-card footer > button:not(:disabled) {
+  background: var(--fx-text-primary);
+  border-color: var(--fx-text-primary);
+  color: var(--common_bg2_color);
+}
+
+.ai-search-source-trigger { display: inline-flex; align-items: center; gap: 4px; border: 0; cursor: pointer; text-align: left; max-width: 100%; }
+.ai-search-source-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-search-source-trigger:focus-visible { outline: 2px solid var(--fx-primary); }

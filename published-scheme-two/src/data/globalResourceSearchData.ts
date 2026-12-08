@@ -38,6 +38,7 @@ export interface GlobalResourceSearchIndexItem {
   target: GlobalSearchNavigationTarget
   sourceRecord?: SourceRecord
   question?: Question
+  sources?: { id: string; label: string; target: GlobalSearchNavigationTarget }[]
 }
 
 export const globalResourceSearchGroupOrder: GlobalSearchGroupType[] = [
@@ -211,6 +212,11 @@ function questionToIndexItem(question: Question): GlobalResourceSearchIndexItem 
   const sourceMeta = compact([question.type, question.difficulty, question.sourceLabel, question.sourceDetail])
   const academic = deriveAcademicMetadata(sourceMeta, question.id === 'q-104' ? '七年级' : '八年级')
   return {
+    sources: [...sourceRecords.filter(record => record.sourceType === 'paper').slice(0, 2), ...sourceRecords.filter(record => record.sourceType === 'sync').slice(0, 1)].map(record => ({
+      id: record.id,
+      label: `${globalResourceSearchGroupLabels[record.sourceType]} · ${record.title}`,
+      target: { mode: 'resource' as const, view: record.sourceType, resourceId: record.id },
+    })),
     id: `question:${question.id}`,
     groupType: 'question',
     title: question.stem,
