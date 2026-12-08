@@ -27,6 +27,7 @@ import type { Question } from '../prototype/types'
 import {
   GlobalResourceSearchError,
   GLOBAL_SEARCH_RESULT_LIMIT,
+  searchAttachmentSimilarQuestions,
   globalResourceSearchRepository,
 } from '../services/globalResourceSearchRepository'
 import type {
@@ -79,6 +80,7 @@ const resultIconMap = {
 } satisfies Record<GlobalSearchGroupType, typeof Search>
 
 function searchReply(result: GlobalResourceSearchResult) {
+  if (result.attachmentMatch) return `已切分 ${result.attachmentMatch.cutCount} 道题，找到 ${result.total} 道相似题，每道原题仅返回相似度最高的一道${result.attachmentMatch.demo ? '（演示数据）' : ''}。`
   if (result.demoFallback) return `为你展示 ${result.total} ${result.parsed.intent === 'resource' ? '套资源' : '道题目'}（演示数据，用于体验搜索和添加流程）。`
   const labels = result.parsed.conditions
     .filter((condition) => condition.source === 'query' && condition.id !== 'resource:question')
@@ -672,8 +674,14 @@ export function GlobalResourceSearchWorkspace({
           {messages.map((message) => (
             <div className="ai-search-turn" data-search-turn={message.id} key={message.id}>
               <div className={`ai-search-message is-${message.role}`}>
-                <p>{message.role === 'assistant' && message.result ? searchReply(message.result) : message.text}</p>
+                {message.attachment ? <div className="ai-search-upload-message">
+                  {message.attachment.previewUrl ? <img src={message.attachment.previewUrl} alt={`上传的图片：${message.attachment.fileName}`} /> : <FileText size={28} />}
+                  <span>{message.attachment.fileName}</span>
+                </div> : <p>{message.role === 'assistant' && message.result ? searchReply(message.result) : message.text}</p>}
               </div>
+              {message.result?.attachmentMatch && message.result === result && imageSearch && onRetryImageSearch && onReplaceImage && onRemoveImage ? (
+                <ImageQuestionSearchPanel value={imageSearch} demo onRetry={onRetryImageSearch} onReplace={onReplaceImage} onRemove={onRemoveImage} />
+              ) : null}
               {message.result && message.result.total > 0 ? (
                 <SearchResultList result={message.result} onResultSelect={onResultSelect}
                   onAddQuestion={onAddQuestion} onAddQuestions={onAddQuestions}
@@ -693,7 +701,7 @@ export function GlobalResourceSearchWorkspace({
           <p>说说知识点、描述一道题，或者查找整套练习和试卷</p>
         </div>
       ) : null}
-      {imageSearch && onRetryImageSearch && onReplaceImage && onRemoveImage ? (
+      {imageSearch && !(presentation === 'task' && result?.attachmentMatch && messages.some(message => message.result === result)) && onRetryImageSearch && onReplaceImage && onRemoveImage ? (
         <ImageQuestionSearchPanel
           value={imageSearch}
           demo
@@ -993,8 +1001,25 @@ export function GlobalResourceSearch({
     }
   }
 
-  const { imageSearch, startRecognition, retry: retryImageSearch, clear: clearImageSearch } = useImageQuestionSearch(() => {
-    void runSearch('找一道一次函数单题')
+  const { imageSearch, startRecognition, retry: retryImageSearch, clear: clearImageSearch } = useImageQuestionSearch((file) => {
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    setPendingClarification(null)
+    setStatus('loading')
+    void searchAttachmentSimilarQuestions(file.name, controller.signal).then(nextResult => {
+      if (controller.signal.aborted) return
+      setParsed(nextResult.parsed)
+      setResult(nextResult)
+      setStatus('success')
+      setSubmittedQuery(file.name)
+      appendMessage('assistant', searchReply(nextResult), nextResult)
+      onSearchComplete?.(nextResult)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setStatus('error')
+      setErrorMessage('相似题查找失败，请重新上传或重试')
+    }).finally(() => { if (requestRef.current === controller) requestRef.current = null })
   })
 
   const resetSearch = () => {
@@ -1117,6 +1142,17 @@ export function GlobalResourceSearch({
     setStatus('idle')
     setResult(null)
     setParsed(null)
+    const uploadId = crypto.randomUUID()
+    setMessages(current => [...current, { id: uploadId, role: 'user', text: `上传文件：${file.name}`, attachment: { fileName: file.name } }])
+    if (file.type.startsWith('image/')) {
+      const reader = new FileReader()
+      reader.onload = () => {
+        if (typeof reader.result !== 'string') return
+        const previewUrl = reader.result
+        setMessages(current => current.map(message => message.id === uploadId ? { ...message, attachment: { fileName: file.name, previewUrl } } : message))
+      }
+      reader.readAsDataURL(file)
+    }
     startRecognition(file)
   }
 

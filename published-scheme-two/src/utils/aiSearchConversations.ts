@@ -7,6 +7,7 @@ export interface SearchConversationMessage {
   id: string
   role: 'user' | 'assistant'
   text: string
+  attachment?: { fileName: string; previewUrl?: string }
   result?: GlobalResourceSearchResult
 }
 

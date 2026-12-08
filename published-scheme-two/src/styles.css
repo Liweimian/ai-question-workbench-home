@@ -15703,3 +15703,15 @@ button.global-resource-search-condition:hover { color: var(--fx-primary); border
 .ai-search-source-trigger { display: inline-flex; align-items: center; gap: 4px; border: 0; cursor: pointer; text-align: left; max-width: 100%; }
 .ai-search-source-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-search-source-trigger:focus-visible { outline: 2px solid var(--fx-primary); }
+.ai-search-turn > .image-question-search-panel { margin-bottom: 16px; }
+.ai-search-upload-message {
+  display: grid;
+  gap: 8px;
+  max-width: 320px;
+  padding: 10px;
+  border: 1px solid var(--fx-line-subtle);
+  border-radius: var(--fx-radius-card);
+  background: var(--fx-primary-selected);
+}
+.ai-search-upload-message img { display: block; max-width: 100%; max-height: 260px; object-fit: contain; border-radius: var(--fx-radius-control); }
+.ai-search-upload-message span { font-size: 12px; overflow-wrap: anywhere; }

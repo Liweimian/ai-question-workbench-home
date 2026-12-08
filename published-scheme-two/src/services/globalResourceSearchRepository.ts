@@ -83,6 +83,7 @@ export interface GlobalResourceSearchResult {
   parsed: ParsedGlobalResourceSearchQuery
   groups: GlobalResourceSearchGroup[]
   total: number
+  attachmentMatch?: { cutCount: number; matchedCount: number; demo: boolean }
   demoFallback?: boolean
   limitReached?: boolean
   matchedTypeCount: number
@@ -795,4 +796,18 @@ export const globalResourceSearchRepository: GlobalResourceSearchRepository = {
   parse: parseGlobalResourceSearchQuery,
   resolve: resolveGlobalResourceSearch,
   search: searchGlobalResources,
+}
+
+
+/** Demo adapter for the existing cut-question → top-one image-similarity service.
+ * Production must supply one match (or no match) per actual detected question.
+ * This fixture demonstrates three detected questions; it does not inspect pixels.
+ */
+export async function searchAttachmentSimilarQuestions(fileName: string, signal?: AbortSignal): Promise<GlobalResourceSearchResult> {
+  const result = await searchGlobalResources({ query: '函数', currentScope: '初中数学', intentOverride: 'question', signal })
+  const items = result.groups.flatMap(group => group.items).filter(hit => hit.question).slice(0, 3)
+  return { ...result, query: fileName, groups: items.length ? [{ type: 'question', label: '单题', total: items.length, items }] : [],
+    total: items.length, matchedTypeCount: items.length ? 1 : 0, limitReached: false,
+    parsed: { ...result.parsed, rawQuery: fileName, conditions: [], searchTerms: [] },
+    attachmentMatch: { cutCount: 3, matchedCount: items.length, demo: true } }
 }

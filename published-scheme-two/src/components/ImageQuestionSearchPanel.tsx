@@ -21,7 +21,8 @@ interface ImageQuestionSearchPanelProps {
   onRemove: () => void
 }
 
-export function useImageQuestionSearch(onRecognized: () => void) {
+export function useImageQuestionSearch(onRecognized: (file: File) => void) {
+  const fileRef = useRef<File>()
   const timerRef = useRef<number>()
   const previewUrlRef = useRef('')
   const [imageSearch, setImageSearch] = useState<ImageQuestionSearchState | null>(null)
@@ -32,6 +33,7 @@ export function useImageQuestionSearch(onRecognized: () => void) {
   }, [])
 
   const startRecognition = (file: File) => {
+    fileRef.current = file
     if (timerRef.current) window.clearTimeout(timerRef.current)
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
     previewUrlRef.current = URL.createObjectURL(file)
@@ -46,7 +48,7 @@ export function useImageQuestionSearch(onRecognized: () => void) {
         return
       }
       setImageSearch((current) => current ? { ...current, status: 'success' } : current)
-      onRecognized()
+      onRecognized(file)
     }, 900)
   }
 
@@ -54,11 +56,12 @@ export function useImageQuestionSearch(onRecognized: () => void) {
     setImageSearch((current) => current ? { ...current, status: 'recognizing', errorMessage: undefined } : current)
     timerRef.current = window.setTimeout(() => {
       setImageSearch((current) => current ? { ...current, status: 'success' } : current)
-      onRecognized()
+      if (fileRef.current) onRecognized(fileRef.current)
     }, 900)
   }
 
   const clear = () => {
+    fileRef.current = undefined
     if (timerRef.current) window.clearTimeout(timerRef.current)
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
     previewUrlRef.current = ''
@@ -99,10 +102,10 @@ export function ImageQuestionSearchPanel({
       </div>
       <div className="image-question-search-progress">
         {value.status === 'recognizing' ? (
-          <><LoaderCircle className="is-spinning" size={20} /><div><strong>{demo ? '正在处理附件…' : '正在识别题目…'}</strong><small>{demo ? '演示文件搜题流程' : '正在提取题干、选项和知识点'}</small></div></>
+          <><LoaderCircle className="is-spinning" size={20} /><div><strong>{demo ? '正在切题并查找相似题…' : '正在识别题目…'}</strong><small>{demo ? '每道题仅保留相似度最高的一道，未命中则跳过' : '正在提取题干、选项和知识点'}</small></div></>
         ) : null}
         {value.status === 'success' ? (
-          <><CheckCircle2 size={20} /><div><strong>{demo ? '附件已接收' : '已识别题目'}</strong><small>{demo ? '当前为演示结果，真实文件解析与检索待接入' : '题干：已知一次函数 y = 2x - 3，当 x = 2 时…'}</small></div></>
+          <><CheckCircle2 size={20} /><div><strong>{demo ? '已完成相似题查找' : '已识别题目'}</strong><small>{demo ? '当前为演示结果，真实文件解析与检索待接入' : '题干：已知一次函数 y = 2x - 3，当 x = 2 时…'}</small></div></>
         ) : null}
         {value.status === 'error' ? (
           <><AlertCircle size={20} /><div><strong>识别失败</strong><small>{value.errorMessage || '请换一张更清晰的图片重试'}</small></div></>
